@@ -63,6 +63,7 @@ export const Controllers = createRegistry(
     MilitaryOverview: () => import("@/controllers/political/military/military-overview").then(m => m.MilitaryOverview),
     Minimap: () => import("@/controllers/minimap").then(m => m.Minimap),
     NameEditor: () => import("@/controllers/society/name-editor").then(m => m.NameEditor),
+    NationDossier: () => import("@/controllers/simulation/nation-dossier").then(m => m.NationDossier),
     NamesbaseEditor: () => import("@/controllers/society/namesbase-editor").then(m => m.NamesbaseEditor),
     NamesbasesOverview: () => import("@/controllers/society/namesbases-overview").then(m => m.NamesbasesOverview),
     NotesEditor: () => import("@/controllers/story/notes-editor").then(m => m.NotesEditor),
@@ -92,6 +93,7 @@ export const Controllers = createRegistry(
     StabilityOverview: () => import("@/controllers/political/stability-overview").then(m => m.StabilityOverview),
     StateBudgetEditor: () =>
       import("@/controllers/economy/entities/state-budget-editor").then(m => m.StateBudgetEditor),
+    SimulationPanel: () => import("@/controllers/simulation/simulation-panel").then(m => m.SimulationPanel),
     StateEditor: () => import("@/controllers/political/state-editor").then(m => m.StateEditor),
     StatesOverview: () => import("@/controllers/political/states-overview").then(m => m.StatesOverview),
     StyleEditor: () => import("@/controllers/style").then(m => m.StyleEditor),

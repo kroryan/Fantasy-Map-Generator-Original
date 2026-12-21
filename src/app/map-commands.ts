@@ -261,6 +261,13 @@ export const MAP_COMMANDS: MapCommand[] = [
     run: () => Controllers.EmblemsEditor.openDefault()
   },
   {
+    id: "openSimulationButton",
+    name: t("World Simulation"),
+    link: true,
+    aliases: "simulate history live world wars nations rulers dynasties rebellions cultures play",
+    run: () => Controllers.SimulationPanel.open()
+  },
+  {
     id: "openChronicleButton",
     name: t("Chronicle"),
     link: true,

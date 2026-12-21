@@ -353,6 +353,7 @@ async function parseLoadedData(data: string[], mapVersion: string | null): Promi
     pack.journeys = JSON.parse(data[52]);
     pack.legends = JSON.parse(data[53]);
     pack.events = JSON.parse(data[56]);
+    pack.simulation = data[57] ? JSON.parse(data[57]) : undefined; // absent until the world was simulated
 
     await NameBases.loadUsed();
 

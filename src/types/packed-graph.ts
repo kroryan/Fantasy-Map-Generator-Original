@@ -9,6 +9,7 @@ import type { Burg } from "@/model/political/burgs-generator";
 import type { Province } from "@/model/political/provinces-generator";
 import type { State } from "@/model/political/states-generator";
 import type { Zone } from "@/model/political/zones-generator";
+import type { SimState } from "@/model/simulation/sim-world";
 import type { Culture } from "@/model/society/cultures-generator";
 import type { Religion } from "@/model/society/religions-generator";
 import type { MapEvent } from "@/model/story/events";
@@ -77,4 +78,5 @@ export interface PackedGraph {
   addedLabels: AddedLabel[];
   journeys: Journey[];
   legends: Legend[];
+  simulation?: SimState; // the living world, once it has run
 }

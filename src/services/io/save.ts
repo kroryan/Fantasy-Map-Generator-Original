@@ -87,6 +87,7 @@ function prepareMapData(viewOnly = false): string {
   const measurers = JSON.stringify(pack.measurers ?? []);
   const journeys = JSON.stringify(pack.journeys ?? []);
   const events = JSON.stringify(pack.events ?? []);
+  const simulation = pack.simulation ? JSON.stringify(pack.simulation) : "";
   const legends = JSON.stringify(pack.legends);
   const fonts = JSON.stringify(
     getUsedFonts(
@@ -201,7 +202,8 @@ function prepareMapData(viewOnly = false): string {
     legends,
     pack.cells.prosperity,
     pack.cells.development,
-    events
+    events,
+    simulation
   ].join("\r\n");
   return mapData;
 }
