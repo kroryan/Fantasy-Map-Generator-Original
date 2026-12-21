@@ -2,15 +2,19 @@
 import { States } from "@/model/political/states-generator";
 import { Dates } from "@/model/story/dates";
 import { Events } from "@/model/story/events";
+import { alliancesTick, diplomacyTick } from "./sim-diplomacy";
+import { civilWarTick, courtTick, houseRevoltTick, peopleTick, rulersTick, seatPeople } from "./sim-people";
 import {
   ambitionsTick,
   colonize,
   corruptionTick,
-  diplomacyTick,
+  createNation,
   economyTick,
+  goodsTick,
+  isolationTick,
+  mobilizationTick,
   moveArmies,
   revoltTick,
-  rulersTick,
   stabilityTick,
   unionTick
 } from "./sim-politics";
@@ -27,7 +31,6 @@ import {
 } from "./sim-society";
 import { frontLines, warTick } from "./sim-war";
 import {
-  createNation,
   DEFAULT_SETTINGS,
   living,
   type Nation,
@@ -39,6 +42,7 @@ import {
   type War
 } from "./sim-world";
 
+const VERSION = 2;
 const OPINIONS: Record<string, number> = {
   Ally: 70,
   Friendly: 35,
@@ -51,26 +55,40 @@ const OPINIONS: Record<string, number> = {
 };
 const diversities = new Map<number, number>(); // by state, refreshed yearly; not saved
 
-function init(): SimState {
-  const state: SimState = {
+function blank(): SimState {
+  return {
+    version: VERSION,
     month: 0,
     nations: {},
+    people: {},
+    houses: {},
+    nextPerson: 1,
+    nextHouse: 1,
     wars: [],
     nextWar: 1,
+    alliances: [],
+    nextAlliance: 1,
+    fallen: [],
+    lineage: {},
     occupation: {},
+    siege: {},
     cap: populationCaps(),
     log: [],
     stats: [],
     settings: { ...DEFAULT_SETTINGS }
   };
+}
+
+function init(): SimState {
+  const state = blank();
   pack.simulation = state;
   for (const stateData of pack.states) {
     if (!living(stateData.i)) continue;
-    const nation = createNation(stateData.i);
+    const nation = createNation(stateData.i, undefined, undefined, "on the map");
+    state.lineage[stateData.i].born = 0;
     stateData.diplomacy?.forEach((relation, other) => {
       if (living(other) && other !== stateData.i) nation.opinion[other] = OPINIONS[relation] ?? 0;
     });
-    state.nations[stateData.i] = nation;
   }
   for (const event of Events.list({ type: "war", ongoing: true })) {
     if (event.type !== "war") continue;
@@ -95,9 +113,46 @@ function init(): SimState {
   return state;
 }
 
+/** A simulation saved by an older version gains what this one keeps: people, houses, alliances, archives */
+function upgrade(state: SimState): void {
+  if (state.version === VERSION) return;
+  const fresh = blank();
+  for (const key of Object.keys(fresh) as (keyof SimState)[])
+    if (state[key] === undefined) (state as unknown as Record<string, unknown>)[key] = fresh[key];
+  state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
+  state.version = VERSION;
+  const month = state.month;
+  for (const nation of Object.values(state.nations)) {
+    const old = nation as unknown as Record<string, unknown>;
+    if (typeof old.ruler === "object") {
+      nation.ruler = 0;
+      nation.heir = 0;
+    }
+    nation.offices ??= {};
+    nation.governors ??= {};
+    nation.goods ??= [];
+    nation.last ??= { war: -99, passive: -99, rebellion: month, family: month, civil: month, mobilized: -999 };
+    if (typeof nation.capitalLost === "boolean") nation.capitalLost = undefined;
+    if (!living(nation.i)) continue;
+    state.lineage[nation.i] ??= {
+      name: pack.states[nation.i].name,
+      color: pack.states[nation.i].color ?? "#888",
+      born: 0
+    };
+    if (!nation.ruler) {
+      const dynasties = nation.dynasties;
+      seatPeople(nation);
+      nation.dynasties = [...dynasties.slice(0, -1), ...nation.dynasties];
+    }
+    goodsTick(nation);
+  }
+}
+
 /** The simulation of the map on screen, begun now if it has not been */
 function ensure(): SimState {
-  return pack.simulation ?? init();
+  if (!pack.simulation) return init();
+  upgrade(pack.simulation);
+  return pack.simulation;
 }
 
 const emptyChanges = (): TickChanges => ({
@@ -122,9 +177,17 @@ function advanceDate(): void {
 /** States born or gone outside the simulation, such as by the editors, are followed */
 function syncNations(): void {
   const state = sim();
-  for (const id of Object.keys(state.nations).map(Number)) if (!living(id)) delete state.nations[id];
+  for (const id of Object.keys(state.nations).map(Number))
+    if (!living(id)) {
+      delete state.nations[id];
+      const lineage = state.lineage[id];
+      if (lineage && lineage.died === undefined) {
+        lineage.died = state.month;
+        lineage.end = "removed";
+      }
+    }
   for (const stateData of pack.states)
-    if (living(stateData.i) && !state.nations[stateData.i]) state.nations[stateData.i] = createNation(stateData.i);
+    if (living(stateData.i) && !state.nations[stateData.i]) createNation(stateData.i, undefined, undefined, "founded");
 }
 
 function tick(): TickChanges {
@@ -143,13 +206,18 @@ function tick(): TickChanges {
     economyTick(nation);
     rulersTick(nation, changes);
     if (!living(nation.i)) continue;
+    courtTick(nation, false);
     stabilityTick(nation, diversityOf(nation));
+    mobilizationTick(nation, changes);
     ambitionsTick(nation, changes);
     if (living(nation.i)) revoltTick(nation, changes);
+    if (living(nation.i)) houseRevoltTick(nation, changes);
+    if (living(nation.i)) civilWarTick(nation, changes);
     if (quarter && living(nation.i)) diplomacyTick(nation, changes);
   }
   colonize(changes);
   warTick(changes);
+  if (quarter) alliancesTick(changes);
   for (const nation of nations()) moveArmies(nation, frontLines);
   changes.military = true;
 
@@ -166,13 +234,20 @@ function tick(): TickChanges {
 
 function yearly(changes: TickChanges): void {
   assimilationTick(changes);
+  peopleTick(changes);
   for (const nation of nations()) {
+    if (!living(nation.i)) continue;
     corruptionTick(nation, changes);
     ethnogenesisTick(nation, changes);
     schismTick(nation, changes);
     conversionTick(nation, changes);
-    if (living(nation.i)) unionTick(nation, changes);
+    if (!living(nation.i)) continue;
+    unionTick(nation, changes);
+    if (!living(nation.i)) continue;
+    goodsTick(nation);
+    courtTick(nation, true);
   }
+  isolationTick(changes);
 }
 
 function diversityOf(nation: Nation): number {
@@ -198,7 +273,9 @@ function snapshot(): void {
     treasury: Math.round(list.reduce((sum, nation) => sum + nation.treasury, 0)),
     wars: state.wars.length,
     cultures: livingCount(pack.cultures, pack.cells.culture),
-    religions: livingCount(pack.religions, pack.cells.religion)
+    religions: livingCount(pack.religions, pack.cells.religion),
+    houses: Object.values(state.houses).filter(house => house.extinct === undefined).length,
+    alliances: state.alliances.length
   };
   state.stats.push(entry);
 }

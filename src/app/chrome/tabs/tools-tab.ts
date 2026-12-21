@@ -25,9 +25,6 @@ const TEMPLATE = /* html */ `
     <button id="openChronicleButton" data-tip="${t("Chronicle: events history")}">
       ${t("Chronicle")}
     </button>
-    <button id="openSimulationButton" data-tip="${t("World Simulation: let nations live, fight and change")}">
-      ${t("Simulation")}
-    </button>
     <button id="editCulturesButton" data-tip="${t("Cultures Editor")}" data-shortcut="Shift + C">
       ${t("Cultures")}
     </button>
@@ -216,6 +213,9 @@ const TEMPLATE = /* html */ `
     </button>
     <button id="openMinimapButton" data-tip="${t("Click to open minimap overview. Click minimap to center view")}">
       ${t("Minimap")}
+    </button>
+    <button id="openSimulationButton" data-tip="${t("World Simulation: let nations live, fight and change")}">
+      ${t("Simulation")}
     </button>
   </div>
   <div class="separator">${t("Create")}</div>

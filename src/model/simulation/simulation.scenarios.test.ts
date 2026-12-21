@@ -30,6 +30,14 @@ describe("World simulation", () => {
     }
     for (const stateData of states) if (living(stateData.i)) expect(state.nations[stateData.i]).toBeDefined();
     for (const war of state.wars) expect([...war.attackers, ...war.defenders].every(living)).toBe(true);
+    for (const nation of Object.values(state.nations)) {
+      const ruler = state.people[nation.ruler];
+      expect(ruler?.died).toBeUndefined();
+      expect(state.houses[nation.house]?.extinct).toBeUndefined();
+    }
+    for (const alliance of state.alliances) expect(alliance.members.filter(living).length).toBeGreaterThan(1);
+    expect(Object.values(state.houses).some(house => house.log.length > 1)).toBe(true);
+    expect(Object.values(state.people).some(p => p.born > startYear)).toBe(true);
 
     const kinds = new Set(state.log.map(entry => entry.kind));
     expect(kinds.has("war")).toBe(true);

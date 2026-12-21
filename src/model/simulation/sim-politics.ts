@@ -1,28 +1,31 @@
-// Inner life and diplomacy of the simulated states: treasury, armies, rulers, stability, relations, revolts
+// Inner life of the simulated states: treasury, armies, stability, ambitions, revolts, restorations and new states
+import { STATE_TRAITS } from "@/data/simulation";
 import { Military } from "@/model/political/military-generator";
 import { States } from "@/model/political/states-generator";
 import { log } from "@/utils/logger";
-import { P, ra, rand } from "@/utils/probability-utils";
+import { P, ra } from "@/utils/probability-utils";
+import { goodsOf, tradeIncome } from "./sim-diplomacy";
+import { seatPeople } from "./sim-people";
 import { annex, considerWar, declareWar } from "./sim-war";
 import {
-  alliesOf,
+  attributes,
   atWar,
   chronicle,
-  createNation,
   effect,
+  enemiesOf,
+  type Fallen,
+  type House,
+  houseLog,
   living,
   type Nation,
   nationOf,
   nations,
   neighbors,
-  newDynasty,
-  newRuler,
+  officeSkill,
   population,
-  type Ruler,
   record,
-  relation,
-  rulerName,
   sim,
+  stateName,
   strength,
   suzerainOf,
   type TickChanges,
@@ -33,24 +36,104 @@ import {
 
 const TAX = 0.05; // treasury a population point yields a month
 const UPKEEP = 0.9; // treasury an army point costs a month
-const name = (id: number): string => pack.states[id]?.name ?? "?";
+const TRIBUTE = 0.12;
+
+function rollStateTraits(): string[] {
+  const names = Object.keys(STATE_TRAITS);
+  return [...new Set([ra(names), ...(P(0.4) ? [ra(names)] : [])])];
+}
+
+/** A new nation for a state on the map, with its people; a house given rules it */
+export function createNation(stateId: number, house?: House, parent?: number, how = "founded"): Nation {
+  const state = pack.states[stateId];
+  const capitalCell = pack.burgs[state.capital]?.cell ?? state.center;
+  const army = (state.military ?? []).reduce((sum, regiment) => sum + regiment.a, 0);
+  const people = population(stateId);
+  const month = sim().month;
+  const nation: Nation = {
+    i: stateId,
+    founded: year(),
+    treasury: people * 2,
+    army: army || people * 0.01,
+    armyRef: army,
+    ruler: 0,
+    heir: 0,
+    house: 0,
+    dynasties: [],
+    religion: pack.cells.religion[capitalCell] ?? 0,
+    stability: 60 + Math.random() * 20,
+    weariness: 0,
+    traits: rollStateTraits(),
+    opinion: {},
+    truces: {},
+    trade: [],
+    lastElection: year(),
+    income: 0,
+    offices: {},
+    governors: {},
+    goods: goodsOf(stateId),
+    last: { war: -99, passive: -99, rebellion: month, family: month, civil: month, mobilized: -999 },
+    ...(parent ? { parent } : {})
+  };
+  sim().nations[stateId] = nation;
+  seatPeople(nation, house);
+  sim().lineage[stateId] = { name: state.name, color: state.color ?? "#888", born: month, parent, how };
+  return nation;
+}
+
+/** A state ends: its name and lands are kept for those who would restore it */
+export function archive(stateId: number, by: string, how: string): void {
+  const state = pack.states[stateId];
+  const nation = sim().nations[stateId];
+  const lineage = sim().lineage[stateId];
+  if (lineage) {
+    lineage.died = sim().month;
+    lineage.end = how;
+  }
+  if (!state || !nation) return;
+  const fallen: Fallen = {
+    i: stateId,
+    name: state.name,
+    fullName: state.fullName,
+    color: state.color ?? "#888",
+    coa: state.coa ? structuredClone(state.coa) : undefined,
+    culture: state.culture,
+    form: state.form,
+    formName: state.formName,
+    house: nation.house,
+    provinces: (state.provinces ?? []).filter(id => pack.provinces[id] && !pack.provinces[id].removed),
+    fell: sim().month,
+    by,
+    restored: 0
+  };
+  sim().fallen.push(fallen);
+  if (sim().fallen.length > 120) sim().fallen.shift();
+  const house = sim().houses[nation.house];
+  if (house) {
+    house.state = 0;
+    house.holdings = [];
+    houseLog(house.i, "loss", `${state.name} falls to ${by}; House ${house.name} loses its throne`);
+  }
+}
 
 // economy and armies
 
 export function economyTick(nation: Nation): void {
   const state = pack.states[nation.i];
   const people = population(nation.i);
+  const polity = attributes(nation.i);
   const corruption = state.economy?.budget?.corruption ?? 10;
-  const trade = nation.trade.filter(living).reduce((sum, id) => sum + Math.min(people, population(id)) * 0.004, 0);
-  const income = people * TAX * (1 + effect(nation, "stewardship")) * (1 - corruption / 100) + trade;
-  const upkeep = nation.army * UPKEEP;
+  const steward = 1 + officeSkill(nation, "steward", 0) / 100;
+  const taxes = people * TAX * polity.tax * (1 + effect(nation, "stewardship")) * steward * (1 - corruption / 100);
+  const income = taxes + tradeIncome(nation);
+  const upkeep = nation.army * UPKEEP * polity.upkeep;
   nation.income = income - upkeep;
   nation.treasury += nation.income;
   if (nation.treasury > people * 3) nation.treasury *= 0.98; // a full treasury builds and feasts
 
   const suzerain = suzerainOf(nation.i);
-  if (suzerain && income > 0) {
-    const tribute = income * 0.1;
+  if (suzerain && income > 0 && sim().settings.vassalRevolts) {
+    const tribute = income * TRIBUTE;
     nation.treasury -= tribute;
     const overlord = nationOf(suzerain);
     if (overlord) overlord.treasury += tribute;
@@ -58,13 +141,29 @@ export function economyTick(nation: Nation): void {
 
   const wars = warsOf(nation.i).length;
   const alert = state.alert ?? 1;
-  const target = people * 0.018 * alert * (wars ? 2.2 : 1) * (1 + effect(nation, "aggression") * 0.2);
+  const cap = suzerain ? 0.6 : 1;
+  const target = people * 0.018 * alert * cap * (wars ? 2.2 : 1) * (1 + effect(nation, "aggression") * 0.2);
   if (nation.treasury > 0 && nation.army < target)
-    nation.army += Math.min(target - nation.army, people * (wars ? 0.004 : 0.0015));
+    nation.army += Math.min(target - nation.army, people * (wars ? 0.004 : 0.0015) * polity.recruit);
   else if (nation.treasury < 0 || nation.army > target * 1.3) {
     nation.army *= 0.97;
     if (nation.treasury < 0) nation.stability -= 0.4;
   }
+}
+
+/** A realm facing a far stronger foe calls up every able hand, once a decade */
+export function mobilizationTick(nation: Nation, changes: TickChanges): void {
+  if (!warsOf(nation.i).length || sim().month - nation.last.mobilized < 120 || year() - nation.founded < 5) return;
+  const will = effect(nation, "mobilization");
+  if (will <= -1) return;
+  const foes = enemiesOf(nation.i).reduce((sum, id) => sum + strength(id), 0);
+  if (foes < strength(nation.i) * 2 || !P(0.15)) return;
+  const people = population(nation.i);
+  nation.army += people * 0.008 * (1 + will);
+  nation.treasury -= people * 0.4;
+  nation.stability -= 4;
+  nation.last.mobilized = sim().month;
+  record(changes, `${stateName(nation.i)} calls an emergency levy against its foes`, "war", [nation.i]);
 }
 
 /** Regiments follow the army's size, and march to the front in war or home in peace */
@@ -101,114 +200,23 @@ export function moveArmies(nation: Nation, fronts: Map<number, [number, number][
   }
 }
 
-// rulers
-
-function age(ruler: Ruler): number {
-  return year() - ruler.born;
-}
-
-function dies(ruler: Ruler): boolean {
-  const lifespan = ruler.traits.reduce(
-    (sum, trait) => sum + (trait === "Sickly" ? -15 : trait === "Robust" ? 10 : 0),
-    0
-  );
-  const years = age(ruler) - lifespan;
-  return Math.random() < 0.0006 * Math.exp((years - 35) / 11);
-}
-
-export function rulersTick(nation: Nation, changes: TickChanges): void {
-  const state = pack.states[nation.i];
-  if (nation.heir && dies(nation.heir)) nation.heir = null;
-  if (!nation.heir && state.form === "Monarchy" && age(nation.ruler) > 20 && P(0.01))
-    nation.heir = newRuler(state.culture, nation.ruler.dynasty, 0);
-
-  if (dies(nation.ruler)) succeed(nation, `${rulerName(nation.i, nation.ruler)} dies`, changes);
-  else if (state.form === "Republic" && year() - nation.lastElection >= 5 && options.map.lore.calendar.month === 1)
-    elect(nation, changes);
-  else if (nation.stability < 22 && P(0.004 * sim().settings.rebellions)) coup(nation, changes);
-}
-
-function succeed(nation: Nation, reason: string, changes: TickChanges): void {
-  const state = pack.states[nation.i];
-  const old = nation.ruler;
-  if (state.form === "Monarchy" && nation.heir) {
-    nation.ruler = { ...nation.heir, since: year() };
-    nation.heir = P(0.6) ? newRuler(state.culture, nation.ruler.dynasty, 0) : null;
-    record(changes, `${reason}; ${rulerName(nation.i, nation.ruler)} inherits ${state.name}`, "ruler", [nation.i]);
-    nation.stability -= 3;
-    return;
-  }
-  if (state.form === "Monarchy" && (state.provinces?.length ?? 0) >= 4 && P(0.45 * sim().settings.rebellions)) {
-    if (successionWar(nation, old, changes)) return;
-  }
-  if (state.form === "Republic" || state.form === "Union") {
-    elect(nation, changes, reason);
-    return;
-  }
-  const dynasty = state.form === "Monarchy" ? newDynasty(state.culture) : old.dynasty;
-  nation.ruler = newRuler(state.culture, state.form === "Monarchy" ? dynasty : newDynasty(state.culture), rand(25, 55));
-  if (state.form === "Monarchy") {
-    nation.dynasties.push(dynasty);
-    record(
-      changes,
-      `${reason} without heir; House ${dynasty} takes the throne of ${state.name}`,
-      "ruler",
-      [nation.i],
-      true
-    );
-    chronicle(`House ${dynasty} takes the throne of ${state.name}`, [nation.i], "dynasty");
-  } else record(changes, `${reason}; ${rulerName(nation.i, nation.ruler)} leads ${state.name}`, "ruler", [nation.i]);
-  nation.stability -= 8;
-}
-
-function elect(nation: Nation, changes: TickChanges, reason?: string): void {
-  const state = pack.states[nation.i];
-  const keeps = !reason && P(0.35);
-  nation.lastElection = year();
-  if (keeps) {
-    record(changes, `${rulerName(nation.i, nation.ruler)} is re-elected in ${state.name}`, "ruler", [nation.i]);
-    return;
-  }
-  const family = P(0.3) ? ra(nation.dynasties) : newDynasty(state.culture);
-  if (!nation.dynasties.includes(family)) nation.dynasties.push(family);
-  nation.ruler = newRuler(state.culture, family, rand(35, 65));
-  const votes = rand(40, 75);
-  const intro = reason ? `${reason}; ` : "";
-  record(
-    changes,
-    `${intro}${nation.ruler.name} of ${family} wins the election in ${state.name} with ${votes}% of the votes`,
-    "ruler",
-    [nation.i]
-  );
-}
-
-function coup(nation: Nation, changes: TickChanges): void {
-  const state = pack.states[nation.i];
-  const fallen = rulerName(nation.i, nation.ruler);
-  const dynasty = newDynasty(state.culture);
-  nation.ruler = newRuler(state.culture, dynasty, rand(30, 50));
-  nation.heir = null;
-  nation.dynasties.push(dynasty);
-  nation.stability = Math.min(100, nation.stability + 15);
-  record(
-    changes,
-    `Coup in ${state.name}: ${nation.ruler.name} of House ${dynasty} overthrows ${fallen}`,
-    "ruler",
-    [nation.i],
-    true
-  );
-  chronicle(`Coup in ${state.name}: House ${dynasty} seizes power`, [nation.i], "coup");
-}
-
 // stability and corruption
 
 export function stabilityTick(nation: Nation, diversity: number): void {
   const state = pack.states[nation.i];
   const corruption = state.economy?.budget?.corruption ?? 10;
-  const reign = Math.min(10, year() - nation.ruler.since);
+  const reign = Math.min(
+    10,
+    sim().people[nation.ruler] ? year() - (sim().people[nation.ruler].reigns.at(-1)?.from ?? year()) : 0
+  );
+  const governors = Object.keys(nation.governors).length;
   const target =
-    62 +
-    reign -
+    60 +
+    reign +
+    attributes(nation.i).loyalty +
+    effect(nation, "loyalty") +
+    governors -
+    Math.max(0, (state.provinces?.length ?? 0) - 8) * 1.5 - // overextension
     corruption * 0.4 -
     nation.weariness * 0.3 -
     diversity * 30 -
@@ -222,17 +230,22 @@ export function stabilityTick(nation: Nation, diversity: number): void {
 export function corruptionTick(nation: Nation, changes: TickChanges): void {
   const state = pack.states[nation.i];
   if (!state.economy?.budget) return;
-  const usual = 8 + Math.min(45, (state.cells ?? 0) / 25) - effect(nation, "reform") * 5; // big realms breed officials
+  const steward = officeSkill(nation, "steward", 0);
+  const usual =
+    (8 + Math.min(45, (state.cells ?? 0) / 25)) * attributes(nation.i).corruption -
+    effect(nation, "reform") * 5 -
+    steward / 3;
   let corruption = state.economy.budget.corruption;
   corruption += (usual - corruption) * 0.06 + (Math.random() - 0.4) * 2;
-  if (corruption > 30 && P(0.08)) {
-    const success = Math.random() < 0.45 * (1 + effect(nation, "reform"));
+  if (corruption > 30 && P(0.08 * (1 + Math.max(0, effect(nation, "reform"))))) {
+    const success = Math.random() < 0.45 * (1 + effect(nation, "reform")) + steward / 60;
     const before = Math.round(corruption);
     corruption = success ? corruption * 0.55 : corruption + 6;
     const verdict = success ? "succeeds" : "fails";
+    const ruler = sim().people[nation.ruler]?.name ?? "The court";
     record(
       changes,
-      `${rulerName(nation.i, nation.ruler)}'s reform ${verdict}: corruption ${before}% → ${Math.round(corruption)}%`,
+      `${ruler}'s reform in ${state.name} ${verdict}: corruption ${before}% → ${Math.round(corruption)}%`,
       "state",
       [nation.i]
     );
@@ -241,134 +254,99 @@ export function corruptionTick(nation: Nation, changes: TickChanges): void {
   States.setCorruption(nation.i, Math.max(0, Math.min(100, corruption)));
 }
 
-// diplomacy
-
-/** Whom a state cares about: its neighbours, partners, allies and those it remembers */
-function contacts(nation: Nation): number[] {
-  const ids = new Set([
-    ...neighbors(nation.i),
-    ...nation.trade,
-    ...alliesOf(nation.i),
-    ...Object.keys(nation.opinion).map(Number)
-  ]);
-  return [...ids].filter(id => id !== nation.i && living(id));
+/** Goods follow the land a state holds */
+export function goodsTick(nation: Nation): void {
+  nation.goods = goodsOf(nation.i);
 }
 
-export function diplomacyTick(nation: Nation, changes: TickChanges): void {
-  const state = pack.states[nation.i];
-  const borders = new Set(neighbors(nation.i));
-  for (const other of contacts(nation)) {
-    const them = nationOf(other);
-    if (!them) continue;
-    const otherState = pack.states[other];
-    const current = relation(nation.i, other);
-    let target = 0;
-    if (otherState.culture === state.culture) target += 20;
-    target += them.religion === nation.religion ? 15 : -10;
-    if (current === "Ally") target += 30;
-    if (current === "Vassal" || current === "Suzerain") target += 10;
-    if (nation.trade.includes(other)) target += 12;
-    if (borders.has(other)) target -= 8;
-    if (strength(other) > strength(nation.i) * 2 && borders.has(other)) target -= 12;
-    target += effect(them, "diplomacy");
-    const opinion = nation.opinion[other] ?? 0;
-    nation.opinion[other] = Math.max(
-      -100,
-      Math.min(100, opinion + (target - opinion) * 0.08 + (Math.random() - 0.5) * 6)
-    );
-    if (
-      !borders.has(other) &&
-      !nation.trade.includes(other) &&
-      current !== "Ally" &&
-      Math.abs(nation.opinion[other]) < 5
-    )
-      delete nation.opinion[other];
-  }
-  for (const other of [...borders, ...alliesOf(nation.i)]) settleRelation(nation, other, changes);
-  trade(nation, changes);
-}
-
-function settleRelation(nation: Nation, other: number, changes: TickChanges): void {
-  const them = nationOf(other);
-  if (!them || other < nation.i) return; // each pair once
-  const current = relation(nation.i, other);
-  if (["Enemy", "Vassal", "Suzerain"].includes(current) || atWar(nation.i, other)) return;
-  const mutual = Math.min(nation.opinion[other] ?? 0, them.opinion[nation.i] ?? 0);
-  if (current === "Ally") {
-    if (mutual < 10) {
-      States.setRelation(nation.i, other, "Neutral");
-      record(changes, `The alliance of ${name(nation.i)} and ${name(other)} breaks`, "diplomacy", [nation.i, other]);
-    }
-    return;
-  }
-  if (mutual > 50 && alliesOf(nation.i).length < 3 && alliesOf(other).length < 3 && P(0.15)) {
-    States.setRelation(nation.i, other, "Ally");
-    record(changes, `${name(nation.i)} and ${name(other)} form an alliance`, "diplomacy", [nation.i, other], true);
-    return;
-  }
-  const next = mutual > 30 ? "Friendly" : mutual < -55 ? "Rival" : mutual < -25 ? "Suspicion" : "Neutral";
-  if (next !== current) States.setRelation(nation.i, other, next);
-}
-
-function trade(nation: Nation, changes: TickChanges): void {
-  nation.trade = nation.trade.filter(id => living(id) && !atWar(nation.i, id) && (nation.opinion[id] ?? 0) > -15);
-  if (nation.trade.length >= 4 || !P(0.15)) return;
-  const candidates = neighbors(nation.i).filter(id => !nation.trade.includes(id) && (nation.opinion[id] ?? 0) > 15);
-  const partner = candidates.find(
-    id => (nationOf(id)?.opinion[nation.i] ?? 0) > 15 && (nationOf(id)?.trade.length ?? 4) < 4
-  );
-  if (!partner) return;
-  nation.trade.push(partner);
-  nationOf(partner)!.trade.push(nation.i);
-  record(changes, `${name(nation.i)} and ${name(partner)} sign a trade agreement`, "trade", [nation.i, partner]);
-}
-
-// wars and revolts
+// ambitions
 
 export function ambitionsTick(nation: Nation, changes: TickChanges): void {
   const settings = sim().settings;
+  if (!settings.diplomacy) return;
   const suzerain = suzerainOf(nation.i);
   if (suzerain) {
+    if (!settings.vassalRevolts) return;
     const ratio = strength(nation.i) / (strength(suzerain) || 1);
-    if (ratio > 0.7 && (nation.opinion[suzerain] ?? 0) < 0 && P(0.01 * settings.rebellions))
+    const losing = warsOf(suzerain).some(war => (war.attackers.includes(suzerain) ? war.score : -war.score) < -10);
+    if (ratio > 0.6 && (nation.opinion[suzerain] ?? 0) < 0 && P(0.01 * settings.rebellions * (losing ? 2 : 1)))
       declareWar(nation.i, suzerain, "independence", changes);
     return;
   }
   if (warsOf(nation.i).length || nation.stability < 30 || nation.treasury < 0) return;
+  const month = sim().month;
+  if (month - nation.last.war < settings.warGap || month - nation.last.passive < settings.passiveGap) return;
   const appetite = 0.012 * settings.wars * (1 + effect(nation, "aggression")) * (1 - nation.weariness / 100);
   if (!P(appetite)) return;
-  considerWar(nation.i, neighbors(nation.i), changes);
+  const reach = new Set(neighbors(nation.i));
+  for (const id of Object.keys(nation.opinion).map(Number))
+    if (pack.states[id]?.neighbors?.some(n => reach.has(n))) reach.add(id);
+  considerWar(nation.i, [...reach], changes);
 }
+
+// revolts
 
 export function revoltTick(nation: Nation, changes: TickChanges): void {
   const settings = sim().settings;
-  if (nation.stability > 38 || !P(((38 - nation.stability) / 38) * 0.03 * settings.rebellions)) return;
-  const provinceIds = restlessProvinces(nation.i);
+  if (!settings.provinceRebellions || sim().month - nation.last.rebellion < settings.rebellionGap) return;
+  if (sim().month - nation.last.civil < 24) return;
+  const size = 1 + Math.max(0, (pack.states[nation.i].provinces?.length ?? 0) - 8) / 12;
+  if (nation.stability > 35 || !P(((35 - nation.stability) / 35) * 0.015 * settings.rebellions * size)) return;
+  const provinceIds = restlessProvinces(nation);
   if (!provinceIds.length) return;
-  const rebel = secede(nation.i, provinceIds, changes);
+  nation.last.rebellion = sim().month;
+  const old = sim().fallen.find(
+    fallen => fallen.provinces.includes(provinceIds[0]) && sim().month - fallen.fell > 20 && fallen.restored < 15
+  );
+  if (old && P(0.5)) {
+    restore(nation, old, changes);
+    return;
+  }
+  const rebel = secede(nation.i, provinceIds, changes, undefined, "rebellion");
   if (!rebel) return;
   const reason = pack.states[rebel].culture !== pack.states[nation.i].culture ? " seeking its own nation" : "";
   record(
     changes,
-    `${name(rebel)} rises in rebellion against ${name(nation.i)}${reason}`,
+    `${stateName(rebel)} rises in rebellion against ${stateName(nation.i)}${reason}`,
     "rebellion",
     [rebel, nation.i],
     true
   );
-  chronicle(`${name(rebel)} rebels against ${name(nation.i)}`, [rebel, nation.i], "rebellion");
+  chronicle(`${stateName(rebel)} rebels against ${stateName(nation.i)}`, [rebel, nation.i], "rebellion");
   nation.stability += 10; // the restless have left
   declareWar(nation.i, rebel, "rebellion", changes);
 }
 
-/** The province most eager to leave and its like-minded neighbours */
-function restlessProvinces(stateId: number): number[] {
+/** A fallen state rises again in its old provinces, under its old name and, if it lives, its old house */
+function restore(nation: Nation, fallen: Fallen, changes: TickChanges): void {
+  const provinces = fallen.provinces.filter(
+    id => pack.provinces[id]?.state === nation.i && !pack.provinces[id].removed
+  );
+  const house = sim().houses[fallen.house];
+  const heir = house && house.extinct === undefined ? house : undefined;
+  const rebel = secede(nation.i, provinces.slice(0, 6), changes, heir, "restored");
+  if (!rebel) return;
+  fallen.restored++;
+  States.rename(rebel, fallen.name);
+  States.recolor(rebel, fallen.color);
+  if (fallen.formName) States.setForm(rebel, fallen.formName, fallen.form);
+  if (fallen.coa) pack.states[rebel].coa = structuredClone(fallen.coa);
+  sim().lineage[rebel].name = fallen.name;
+  sim().lineage[rebel].color = fallen.color;
+  if (heir) houseLog(heir.i, "restore", `House ${heir.name} returns to restore ${fallen.name}`);
+  record(changes, `${fallen.name} rises again from ${stateName(nation.i)}`, "rebellion", [rebel, nation.i], true);
+  chronicle(`Restoration of ${fallen.name}`, [rebel, nation.i], "restoration");
+  declareWar(rebel, nation.i, "restoration", changes);
+}
+
+/** The province most eager to leave and its like-minded neighbours; governors calm theirs */
+function restlessProvinces(nation: Nation): number[] {
   const { cells, provinces, burgs } = pack;
-  const state = pack.states[stateId];
-  const nation = nationOf(stateId)!;
+  const state = pack.states[nation.i];
   const capitalProvince = cells.province[burgs[state.capital]?.cell ?? state.center];
   const stats = new Map<number, { cells: number; foreign: number; heretic: number }>();
   for (const cell of cells.i) {
-    if (cells.state[cell] !== stateId || !cells.province[cell]) continue;
+    if (cells.state[cell] !== nation.i || !cells.province[cell]) continue;
     const entry = stats.get(cells.province[cell]) ?? { cells: 0, foreign: 0, heretic: 0 };
     entry.cells++;
     if (cells.culture[cell] !== state.culture) entry.foreign++;
@@ -384,7 +362,10 @@ function restlessProvinces(stateId: number): number[] {
       continue;
     const [x, y] = cells.p[province.center];
     const remote = Math.hypot(x - cx, y - cy) / width;
-    const score = (entry.foreign / entry.cells) * 2 + entry.heretic / entry.cells + remote * 3 + Math.random() * 0.5;
+    const governor = sim().people[nation.governors[id]];
+    const calm = governor ? governor.skills[0] / 20 : 0;
+    const score =
+      (entry.foreign / entry.cells) * 2 + entry.heretic / entry.cells + remote * 3 + Math.random() * 0.5 - calm;
     if (!best || score > best.score) best = { id, score };
   }
   if (!best) return [];
@@ -407,21 +388,54 @@ function adjacent(provinceId: number, group: number[]): boolean {
   return false;
 }
 
+/** A state's provinces with a town, the farthest from its capital first */
+export function remoteProvinces(stateId: number): number[] {
+  const { cells, provinces, burgs } = pack;
+  const state = pack.states[stateId];
+  const capital = burgs[state.capital];
+  if (!capital) return [];
+  const capitalProvince = cells.province[capital.cell];
+  const own = (state.provinces ?? []).filter(
+    id =>
+      id !== capitalProvince &&
+      provinces[id] &&
+      !provinces[id].removed &&
+      provinces[id].burg &&
+      !burgs[provinces[id].burg]?.capital
+  );
+  const distance = (id: number) =>
+    Math.hypot(cells.p[provinces[id].center][0] - capital.x, cells.p[provinces[id].center][1] - capital.y);
+  const sorted = own.sort((a, b) => distance(b) - distance(a));
+  if (!sorted.length) return [];
+  const group = [sorted[0]];
+  for (const id of sorted.slice(1)) if (adjacent(id, group)) group.push(id);
+  return [...group, ...sorted.filter(id => !group.includes(id))];
+}
+
 /** Provinces leave their state as a new one, keeping their provinces; returns its id */
-export function secede(parentId: number, provinceIds: number[], changes: TickChanges, dynasty?: string): number {
+export function secede(
+  parentId: number,
+  provinceIds: number[],
+  changes: TickChanges,
+  house?: House,
+  how = "secession"
+): number {
   const { cells, provinces, burgs } = pack;
   const parent = pack.states[parentId];
   const set = new Set(
     provinceIds.filter(id => provinces[id] && !provinces[id].removed && provinces[id].state === parentId)
   );
-  const first = provinces[[...set][0]];
-  if (!first) return 0;
+  const firstId = [...set].find(id => {
+    const burg = burgs[provinces[id].burg];
+    return burg?.i && !burg.removed && !burg.capital && burg.state === parentId;
+  });
+  if (!firstId) return 0;
+  const first = provinces[firstId];
   const capital = burgs[first.burg];
-  if (!capital?.i || capital.removed || capital.capital || capital.state !== parentId) return 0;
   const stateCells = Array.from(cells.i).filter(
     cell => cells.state[cell] === parentId && set.has(cells.province[cell])
   );
-  if (stateCells.some(cell => cell === parent.center)) return 0;
+  if (!stateCells.length || stateCells.some(cell => cell === parent.center)) return 0;
   const provinceOf = new Map(stateCells.map(cell => [cell, cells.province[cell]]));
   const people = population(parentId);
 
@@ -438,7 +452,12 @@ export function secede(parentId: number, provinceIds: number[], changes: TickCha
   } catch (error) {
     log.warn("Simulation: no regiments for a new state", error);
   }
-  const nation = createNation(stateId, dynasty);
+  if (house) {
+    house.state = stateId;
+    house.holdings = [...set];
+    houseLog(house.i, "moved", `House ${house.name} rules ${pack.states[stateId].name}`);
+  }
+  const nation = createNation(stateId, house, parentId, how);
   const share = population(stateId) / (people || 1);
   const parentNation = nationOf(parentId);
   if (parentNation) {
@@ -447,53 +466,16 @@ export function secede(parentId: number, provinceIds: number[], changes: TickCha
     nation.treasury = Math.max(0, parentNation.treasury * share * 0.5);
     nation.opinion[parentId] = -70;
     parentNation.opinion[stateId] = -70;
+    for (const [province, id] of Object.entries(parentNation.governors))
+      if (set.has(Number(province))) {
+        if (sim().people[id]) sim().people[id].office = undefined;
+        delete parentNation.governors[Number(province)];
+      }
   }
   nation.armyRef = (pack.states[stateId].military ?? []).reduce((sum, regiment) => sum + regiment.a, 0);
-  sim().nations[stateId] = nation;
   changes.territory = true;
   changes.military = true;
   return stateId;
-}
-
-/** A pretender of another house raises a third of the realm, far from the capital */
-function successionWar(nation: Nation, old: Ruler, changes: TickChanges): boolean {
-  const { cells, provinces, burgs } = pack;
-  const state = pack.states[nation.i];
-  const capital = burgs[state.capital];
-  if (!capital) return false;
-  const own = (state.provinces ?? []).filter(id => provinces[id] && !provinces[id].removed && provinces[id].burg);
-  const capitalProvince = cells.province[capital.cell];
-  const remote = own
-    .filter(id => id !== capitalProvince && !burgs[provinces[id].burg].capital)
-    .sort((a, b) => distanceTo(provinces[b].center, capital) - distanceTo(provinces[a].center, capital));
-  if (!remote.length) return false;
-  const group = [remote[0]];
-  for (const id of remote.slice(1)) if (group.length < Math.ceil(own.length / 3) && adjacent(id, group)) group.push(id);
-  const pretender = newDynasty(state.culture);
-  const rival = secede(nation.i, group, changes, pretender);
-  if (!rival) return false;
-  const heirs = newDynasty(state.culture);
-  nation.ruler = newRuler(state.culture, heirs, rand(20, 50));
-  nation.dynasties.push(heirs);
-  record(
-    changes,
-    `${rulerName(nation.i, old)} dies without heir: House ${pretender} claims ${state.name} from ${name(rival)}`,
-    "rebellion",
-    [nation.i, rival],
-    true
-  );
-  chronicle(
-    `Succession crisis in ${state.name}: House ${pretender} claims the throne`,
-    [nation.i, rival],
-    "succession"
-  );
-  declareWar(rival, nation.i, "succession", changes);
-  return true;
-}
-
-function distanceTo(cell: number, burg: { x: number; y: number }): number {
-  const [x, y] = pack.cells.p[cell];
-  return Math.hypot(x - burg.x, y - burg.y);
 }
 
 /** Weak states of one culture under a strong neighbour join it in peace */
@@ -503,9 +485,15 @@ export function unionTick(nation: Nation, changes: TickChanges): void {
     if (!them || (them.opinion[nation.i] ?? 0) < 60 || pack.states[vassal].culture !== pack.states[nation.i].culture)
       continue;
     if (!P(0.02)) continue;
-    record(changes, `${name(vassal)} joins ${name(nation.i)} in a peaceful union`, "state", [nation.i, vassal], true);
-    chronicle(`Union of ${name(vassal)} with ${name(nation.i)}`, [nation.i, vassal], "union");
-    annex(nation.i, vassal, changes);
+    record(
+      changes,
+      `${stateName(vassal)} joins ${stateName(nation.i)} in a peaceful union`,
+      "state",
+      [nation.i, vassal],
+      true
+    );
+    chronicle(`Union of ${stateName(vassal)} with ${stateName(nation.i)}`, [nation.i, vassal], "union");
+    annex(nation.i, vassal, changes, "union");
   }
 }
 
@@ -534,4 +522,54 @@ export function colonize(changes: TickChanges): void {
   if (!taken.length) return;
   States.findNeighbors();
   changes.territory = true;
+}
+
+/** Small pieces of a realm cut off from its capital go to a friendly neighbour */
+export function isolationTick(changes: TickChanges): void {
+  if (!sim().settings.abandonIsolated) return;
+  const { cells, burgs } = pack;
+  for (const nation of nations()) {
+    const state = pack.states[nation.i];
+    const start = burgs[state.capital]?.cell ?? state.center;
+    const reached = new Set([start]);
+    const queue = [start];
+    while (queue.length) {
+      const cell = queue.pop()!;
+      for (const n of cells.c[cell])
+        if (!reached.has(n) && cells.state[n] === nation.i && cells.h[n] >= 20) {
+          reached.add(n);
+          queue.push(n);
+        }
+    }
+    const seen = new Set<number>();
+    for (const cell of cells.i) {
+      if (cells.state[cell] !== nation.i || cells.h[cell] < 20 || reached.has(cell) || seen.has(cell)) continue;
+      const piece = [cell];
+      seen.add(cell);
+      for (let n = 0; n < piece.length; n++)
+        for (const next of cells.c[piece[n]])
+          if (!seen.has(next) && cells.state[next] === nation.i && cells.h[next] >= 20) {
+            seen.add(next);
+            piece.push(next);
+          }
+      if (piece.length > 25 || piece.some(c => burgs[cells.burg[c]]?.capital)) continue;
+      const counts = new Map<number, number>();
+      for (const c of piece)
+        for (const n of cells.c[c]) {
+          const owner = cells.state[n];
+          if (owner && owner !== nation.i && living(owner) && !atWar(owner, nation.i))
+            counts.set(owner, (counts.get(owner) ?? 0) + 1);
+        }
+      const [heir] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [0];
+      if (!heir) continue;
+      States.setCells(heir, piece);
+      changes.territory = true;
+      record(
+        changes,
+        `${stateName(nation.i)} hands its cut-off lands near ${pack.burgs[cells.burg[piece.find(c => cells.burg[c]) ?? 0]]?.name ?? "the border"} to ${stateName(heir)}`,
+        "state",
+        [nation.i, heir]
+      );
+    }
+  }
 }
