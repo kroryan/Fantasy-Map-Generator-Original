@@ -69,7 +69,7 @@ function open(houseId: number, personId = 0): void {
   Dialog.destroy(id);
   ensureEl("dialogs").insertAdjacentHTML(
     "beforeend",
-    /* html */ `<div id="${id}" class="dialog houseDossier">${STYLE}<div class="content">${render(house, personId)}</div></div>`
+    /* html */ `<div id="${id}" class="dialog keep-open houseDossier">${STYLE}<div class="content">${render(house, personId)}</div></div>`
   );
   const element = ensureEl(id);
   let selected = personId;

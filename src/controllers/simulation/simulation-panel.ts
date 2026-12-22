@@ -87,7 +87,7 @@ function open(): void {
   findEl(id)?.remove();
   ensureEl("dialogs").insertAdjacentHTML(
     "beforeend",
-    /* html */ `<div id="${id}" class="dialog">${STYLE}${renderShell()}</div>`
+    /* html */ `<div id="${id}" class="dialog keep-open">${STYLE}${renderShell()}</div>`
   );
   addListeners();
   render();
@@ -192,7 +192,8 @@ function pause(): void {
 function schedule(): void {
   if (!playing) return;
   timer = window.setTimeout(() => {
-    step(1);
+    if (!pack.simulation) return pause();
+    if (!options.app.mode) step(1); // an edit mode holds the world still until it ends
     schedule();
   }, 1000 / sim().settings.speed);
 }
@@ -245,6 +246,7 @@ function flush(force: boolean): void {
     Layers.draw(...TERRITORY);
     pending.territory = false;
     lastDrawn.territory = lastDrawn.military = now;
+    refreshEditors();
   }
   if ((pending.cultures || pending.religions) && (force || now - lastDrawn.society > REDRAW_MS.society)) {
     if (pending.cultures) Layers.draw("cultures");
@@ -257,6 +259,18 @@ function flush(force: boolean): void {
     lastDrawn.military = now;
   }
   drawSimulationOverlay();
+}
+
+/** Open editors show the world as it is now; the one being typed in is left alone */
+function refreshEditors(): void {
+  for (const element of document.querySelectorAll<HTMLElement>(".dialog[id]:not(.keep-open)")) {
+    if (!Dialog.isOpen(element.id) || element.contains(document.activeElement)) continue;
+    try {
+      Dialog.refresh(element.id);
+    } catch (error) {
+      log.warn(`Cannot refresh ${element.id}`, error);
+    }
+  }
 }
 
 function runCommand(command: string): void {

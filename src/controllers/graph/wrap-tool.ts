@@ -23,7 +23,7 @@ let closeConfirmed = false;
 
 function open(): void {
   if (options.app.mode || source) return;
-  Dialog.closeAll();
+  Dialog.closeAll(undefined, { all: true });
 
   source = pack.vertices;
   options.app.mode = "wrap";

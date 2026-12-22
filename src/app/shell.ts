@@ -151,7 +151,7 @@ function addDragToUpload(): void {
 
     mapOverlay.style.display = "flex";
     mapOverlay.innerHTML = `${t("Uploading")}<span>.</span><span>.</span><span>.</span>`;
-    Dialog.closeAll();
+    Dialog.closeAll(undefined, { all: true });
     Services.Load.uploadMap(file, () => {
       mapOverlay.style.display = "none";
       mapOverlay.innerHTML = t("Drop a map file to open");

@@ -1,7 +1,7 @@
 // What the user may make the simulated states do, and commands over the whole world
 import { States } from "@/model/political/states-generator";
 import { cancelTrade, dissolve, leaveAlliance, ally as makeAlliance, signTrade } from "./sim-diplomacy";
-import { die, setRuler, startCivilWar, succeed } from "./sim-people";
+import { die, forget, setRuler, startCivilWar, succeed } from "./sim-people";
 import { remoteProvinces, secede } from "./sim-politics";
 import { annex, declareWar, endWar } from "./sim-war";
 import {
@@ -17,7 +17,8 @@ import {
   sim,
   stateName,
   suzerainOf,
-  type TickChanges
+  type TickChanges,
+  year
 } from "./sim-world";
 
 export const emptyChanges = (): TickChanges => ({
@@ -174,6 +175,6 @@ export function clearHistory(): Result {
   state.log = [];
   state.stats = [];
   for (const house of Object.values(state.houses)) house.log = [];
-  for (const p of Object.values(state.people)) if (p.died !== undefined && !p.reigns.length) delete state.people[p.i];
+  forget(year(), 0);
   return { changes: emptyChanges() };
 }

@@ -65,7 +65,7 @@ function open(stateId: number): void {
   Dialog.destroy(id);
   ensureEl("dialogs").insertAdjacentHTML(
     "beforeend",
-    /* html */ `<div id="${id}" class="dialog nationDossier">${STYLE}<div class="content">${render(stateId)}</div></div>`
+    /* html */ `<div id="${id}" class="dialog keep-open nationDossier">${STYLE}<div class="content">${render(stateId)}</div></div>`
   );
   const element = ensureEl(id);
   element.addEventListener("click", event => {

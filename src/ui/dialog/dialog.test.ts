@@ -121,6 +121,20 @@ describe("Dialog", () => {
     expect([Dialog.isOpen("editor"), Dialog.isOpen("minimized")]).toEqual([true, false]);
   });
 
+  it("keeps keep-open dialogs through every close-all but a full one", () => {
+    addContent("panel").classList.add("keep-open");
+    addContent("other");
+    Dialog.open("panel");
+    Dialog.open("other");
+
+    Dialog.closeAll();
+    Dialog.closeAll(".stable", { byEscape: true });
+    expect([Dialog.isOpen("panel"), Dialog.isOpen("other")]).toEqual([true, false]);
+
+    Dialog.closeAll(undefined, { all: true });
+    expect(Dialog.isOpen("panel")).toBe(false);
+  });
+
   it("minimizes to the titlebar, button pane included, and restores", () => {
     addContent("test");
     Dialog.open("test", { buttons: [{ label: "OK", onClick: () => {} }] });

@@ -10,6 +10,11 @@ runs and after.
 
 Open it from **Tools → Show → Simulation** or the omnibar ("World Simulation").
 
+The panel and the dossiers are `keep-open` dialogs: opening an editor or clicking the map leaves them open and the
+world running. Only what rebuilds the map closes them (`Dialog.closeAll(…, { all: true })`: a new map, loading,
+the heightmap editor, wrapping). While an edit mode is on the world holds still, and open editors are refreshed
+when borders change.
+
 ## Where it lives
 
 | Part                                             | Holds                                                                                    |

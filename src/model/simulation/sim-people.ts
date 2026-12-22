@@ -462,13 +462,29 @@ function branch(house: House, members: Person[], nation: Nation): void {
 }
 
 /** The long dead who ruled nothing and left no living children are forgotten */
-function forget(now: number): void {
+export function forget(now: number, years = FORGET_YEARS): void {
   const people = sim().people;
   for (const p of Object.values(people)) {
-    if (p.died === undefined || now - p.died < FORGET_YEARS || p.reigns.length) continue;
+    if (p.died === undefined || now - p.died < years || p.reigns.length) continue;
     if (p.children.some(id => alive(person(id)))) continue;
     delete people[p.i];
   }
+  for (const p of Object.values(people)) {
+    if (p.spouse && !people[p.spouse]) p.spouse = undefined;
+    if (p.father && !people[p.father]) p.father = undefined;
+    if (p.mother && !people[p.mother]) p.mother = undefined;
+    p.children = p.children.filter(id => people[id]);
+  }
+}
+
+/** After a month's events: no dead ruler, heir or official and no trade with a fallen state is left standing */
+export function mend(nation: Nation, changes: TickChanges): void {
+  if (!alive(rulerOf(nation))) rulersTick(nation, changes);
+  if (!living(nation.i)) return;
+  if (nation.heir && !alive(person(nation.heir))) nation.heir = heirOf(nation)?.i ?? 0;
+  if (nation.offices.general && !alive(person(nation.offices.general))) delete nation.offices.general;
+  if (Object.values(nation.offices).some(id => !alive(person(id)))) courtTick(nation, false);
+  nation.trade = nation.trade.filter(living);
 }
 
 // rulers month by month

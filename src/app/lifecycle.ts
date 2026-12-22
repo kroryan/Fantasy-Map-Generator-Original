@@ -190,7 +190,7 @@ export function regeneratePrompt(config?: GenerationConfig): void {
     message: `${t("Are you sure you want to generate a new map?")}<br>${t("All unsaved changes made to the current map will be lost")}`,
     confirm: t("Generate"),
     onConfirm: () => {
-      Dialog.closeAll();
+      Dialog.closeAll(undefined, { all: true });
       regenerateMap(config);
     }
   });

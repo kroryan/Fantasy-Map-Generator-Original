@@ -463,7 +463,7 @@ function enterHeightmapEditMode(mode: string, tool?: string): void {
   Layers.set([]); // turn off all layers
 
   options.app.mode = "heightmap";
-  Dialog.closeAll();
+  Dialog.closeAll(undefined, { all: true });
   pinModeHint();
 
   ensureEl("options")
@@ -592,7 +592,7 @@ async function finalizeHeightmap(): Promise<void> {
   ensureEl<HTMLSelectElement>("layersPreset").disabled = false;
   ensureEl("heightmapFinalize").style.display = "none"; // hide finalize button
 
-  Dialog.closeAll();
+  Dialog.closeAll(undefined, { all: true });
   applyDefaultViewboxEvents();
   StatusLine.unpin("heightmap");
   resetZoom();

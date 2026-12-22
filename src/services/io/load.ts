@@ -275,7 +275,7 @@ async function parseLoadedData(data: string[], mapVersion: string | null): Promi
     const isOutdated = compareVersions(mapVersion, VERSION).isOlder;
     const mapUpdate = isOutdated ? (await import("@/services/migrations/map-update")).MapUpdate : null;
 
-    Dialog.closeAll(undefined, { minimized: true });
+    Dialog.closeAll(undefined, { minimized: true, all: true });
 
     mapUpdate?.updateRecords(mapVersion!, data);
     const settings = data[1] ? safeParseJSON(data[1]) : null;

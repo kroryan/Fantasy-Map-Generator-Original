@@ -153,8 +153,9 @@ class DialogManager {
   }
 
   /** Close dialogs not matching `except`; minimized stay unless the map goes, messages if asked, by Escape those that allow it */
-  closeAll(except?: string, { keepMessages = false, minimized = false, byEscape = false } = {}): void {
+  closeAll(except?: string, { keepMessages = false, minimized = false, byEscape = false, all = false } = {}): void {
     for (const [id, { content, window: element, options }] of this.#dialogs) {
+      if (!all && content.classList.contains("keep-open")) continue; // only a rebuild of the map closes these
       if (except && content.matches(except)) continue;
       if (byEscape && options.closeOnEscape === false) continue;
       if (keepMessages && content.classList.contains("message")) continue;

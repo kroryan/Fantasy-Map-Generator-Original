@@ -3,7 +3,7 @@ import { States } from "@/model/political/states-generator";
 import { Dates } from "@/model/story/dates";
 import { Events } from "@/model/story/events";
 import { alliancesTick, diplomacyTick } from "./sim-diplomacy";
-import { civilWarTick, courtTick, houseRevoltTick, peopleTick, rulersTick, seatPeople } from "./sim-people";
+import { civilWarTick, courtTick, houseRevoltTick, mend, peopleTick, rulersTick, seatPeople } from "./sim-people";
 import {
   ambitionsTick,
   colonize,
@@ -223,6 +223,7 @@ function tick(): TickChanges {
 
   if (quarter) growthTick();
   if (newYear) yearly(changes);
+  for (const nation of nations()) if (living(nation.i)) mend(nation, changes);
   if (month === 6 || month === 12) snapshot();
   if (changes.territory) {
     States.getPoles();
